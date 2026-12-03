@@ -41,17 +41,21 @@ pack.sh（契约 B 入口）
         └─ au_smoke               → 进程内冒烟测试（单声道 1ch / 立体声 2ch）
              写 build/artifacts-<variant>.txt（本变体三个产物的绝对路径）
 
-  ├─ 4 DMG（可选）  scripts/build-dmg.sh
-  │                   读 artifacts-*.txt → 按 --formats 过滤 → 暂存
-  │                   Payload/{Components,VST3,CLAP} + 安装.command + README.txt
-  │                   hdiutil create → build/dmg/<Name> Installer.dmg
+  ├─ 4 分发包（可选，--format dmg|pkg|tarxz 任意组合）
+  │       三者都调 scripts/lib-payload.sh：读 artifacts-*.txt → 按 --formats 过滤
+  │       dmg   → Payload/{Components,VST3,CLAP} + 安装.command + README.txt
+  │               → hdiutil create → build/dmg/<Name> Installer.dmg
+  │       pkg   → Payload/Library/Audio/Plug-Ins/{Components,VST3,CLAP}
+  │               → pkgbuild → productbuild → build/pkg/<slug>-<ver>-macOS-universal.pkg
+  │       tarxz → Components/VST3/CLAP + install.sh + README.txt
+  │               → tar -cJf → build/tarxz/<slug>-<ver>-macOS-universal.tar.xz(+ .sha256)
   │
   └─ 5 汇总         stdout 逐行 `ARTIFACT: <绝对路径>`；一枚都没有则非 0 退出
 ```
 
 要点：
 
-- `--format` 控制两件事：哪些路径进 `ARTIFACT:` 列表、**DMG 的 payload 放哪些格式**；
+- `--format` 控制两件事：哪些路径进 `ARTIFACT:` 列表、**分发包（dmg/pkg/tarxz）的 payload 放哪些格式**；
   每个变体都会构出三种格式（AU 内嵌 `.clap`，VST3/CLAP 由同一次 `bundle-universal` 产出），
   安装也包含三种（除非 `--no-install`）；
 - **所有日志走 stderr**（M-008），stdout 只有 `ARTIFACT:`；
@@ -69,6 +73,8 @@ pack.sh（契约 B 入口）
 | VST3 | `<plugin>/target/bundled/<Name> Mono.vst3` | nih-plug 产物改名后的目录包 |
 | CLAP | `<plugin>/target/bundled/<Name> Mono.clap` | 目录包，二进制在 `Contents/MacOS/` |
 | DMG | `build/dmg/<Name> Installer.dmg`（`--format dmg`） | 用户级安装包；内容见 §3.1 |
+| pkg | `build/pkg/<slug>-<ver>-macOS-universal.pkg`（`--format pkg`） | 系统级安装器（`/Library/Audio/Plug-Ins`）；内容见 §3.2 |
+| tar.xz | `build/tarxz/<slug>-<ver>-macOS-universal.tar.xz` + `.sha256`（`--format tarxz`） | 分发归档（`install.sh`）；内容见 §3.3 |
 
 `<Name>` = 插件名 + ` Mono` / ` Stereo`（dual 变体无后缀）。
 三个格式都是 **universal**（`x86_64` + `arm64`），可用 `lipo -info` 核对。
@@ -89,6 +95,41 @@ pack.sh（契约 B 入口）
 - DMG 只**收集**已构建的产物（`build/artifacts-<variant>.txt`），不重新编译；
 - `安装.command` 里用 `$HOME`，在**用户机器上**展开；脚本只做复制 + 尽力重启 AU 注册表；
 - DMG 本身不做 Developer ID 签名/公证（与插件一样是本地开发形态）。
+
+### 3.2 pkg 里有什么
+
+```text
+<slug>-<ver>-macOS-universal.pkg           ← 双击 → 系统安装器 → 输密码
+  (Payload) /Library/Audio/Plug-Ins/Components/<Name> Mono.component
+            /Library/Audio/Plug-Ins/VST3/<Name> Mono.vst3
+            /Library/Audio/Plug-Ins/CLAP/<Name> Mono.clap
+  (Distribution) welcome.html / readme.html：装了什么、装到哪、装完怎么让宿主重扫
+```
+
+- **安装范围是全机**（`/Library/Audio/Plug-Ins`，需要管理员）：`pkgbuild --install-location`
+  只接受绝对路径，写不进 `$HOME`（M-013）；
+- `pkgbuild --root <stage>/payload --install-location /`，root 里带完整路径
+  `Library/Audio/Plug-Ins/…`；
+- `productbuild --distribution` 的 XML 形状**必须照** `productbuild synthesize` 的输出
+  （默认 choice 留空 + 一个 `visible="false"` 的 choice 装 `pkg-ref`），否则会静默产出空壳 pkg；
+- `MACOS_INSTALLER_IDENTITY` 存在时走 `productsign`，否则未签名；
+- 自检：`pkgutil --payload-files` + `pkgutil --expand-full` 后逐条比对期望路径
+  （**不能按名字数 bundle**：`.component` 里嵌着一个 `.clap`）。
+
+### 3.3 tar.xz 里有什么
+
+```text
+<slug>-<ver>-macOS-universal.tar.xz
+  Components/ VST3/ CLAP/    ← 与 DMG 同一份 payload
+  install.sh                 ← 默认装当前用户；--system 走 /Library；--dry-run 只打印
+  README.txt                 ← 安装/缓存清法/已知边界
+<slug>-<ver>-macOS-universal.tar.xz.sha256
+```
+
+- 打包时 `COPYFILE_DISABLE=1` + `tar --no-xattrs`：不要 AppleDouble `._*`、不写扩展属性
+  （代码签名在 bundle 内部的 `_CodeSignature/`，不依赖 xattr）；
+- 体积实测约为 pkg 的 1/3（Tube Boost：10 MB vs 30 MB）；
+- `install.sh` 里用 `$HOME`，在**用户机器上**展开。
 
 ---
 
@@ -134,7 +175,10 @@ scripts/
   doctor.sh              环境体检（缺什么给"怎么装"）
   build-variant.sh       单变体：universal 构建 → 改名/plist → clap-wrapper → 签名 → 安装 → au_smoke
   build-au.sh            dual（双布局同体）变体的过渡构建（含 auval）
+  lib-payload.sh         三种分发包共用的 payload 收集 + 版本/slug 命名
   build-dmg.sh           把已构建产物打成 DMG（Payload + 安装.command + README）
+  build-pkg.sh           打成系统级 .pkg（pkgbuild + productbuild + 可选 productsign）
+  build-tarxz.sh         打成 .tar.xz（install.sh + README + .sha256）
   check-au.sh            只做 AU 自检（已安装的 .component）
   gen-bundler-toml.sh    从 rustomp.toml 生成 <plugin>/bundler.toml
   fetch-third-party.sh   按固定版本（见 deps.lock）拉第三方源码并应用 patches/

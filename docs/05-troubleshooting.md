@@ -234,3 +234,15 @@ DMG 的 `安装.command` 只写 `~/Library/Audio/Plug-Ins`。系统级安装要�
 
 `third_party/` 不入库。跑一次 `./scripts/fetch-third-party.sh`；
 或从有网机器把 `third_party/` 整个拷过来（版本已在 `deps.lock` 固定）。
+
+### pkg / tar.xz 相关
+
+| 现象 | 真因 | 处理 |
+|---|---|---|
+| `.pkg` 只有几 KB，装完什么都没有 | `productbuild --distribution` 的 XML 形状不对（`pkg-ref` 被塞进了 `default` choice） | 照 `productbuild --synthesize` 的形状写：`<choice id="default"/>` 留空，另起 `visible="false"` 的 choice。`scripts/build-pkg.sh` 现在会 `pkgutil --expand-full` 逐条比对，遇到空壳直接失败 |
+| `productbuild: error: … Comment must not contain '--'` | XML 注释里写了 `--xxx` | 注释里别出现双连字符；另外 `cat <<EOF` 里出现反引号会被命令替换（注释里也别写） |
+| `installer` 提示"此安装包只能装到系统宗卷"/装不进去 | pkg 的 `--install-location` 不是绝对路径，或 `<domains>` 没开 localSystem | 本仓固定 `--install-location /` + `enable_localSystem="true"`（M-013） |
+| 想免管理员装 | pkg 天生要提权 | 用 `.dmg` 或 `.tar.xz`（`install.sh` 默认装 `~/Library`） |
+| tar.xz 解开后一堆 `._xxx` | 打包时没关 AppleDouble | 本仓已设 `COPYFILE_DISABLE=1` + `tar --no-xattrs`；自己重新打包时也要加 |
+| `tar: Error opening archive` | 下的是 `.tar.xz` 却用 `tar -xzf` | 用 `tar -xJf`（大写 J = xz） |
+| `pkgutil --check-signature` 显示 `no signature` | 没有 Developer ID Installer 证书 | 预期行为（与插件 ad-hoc 一致）；要签就设 `MACOS_INSTALLER_IDENTITY` 后重跑 `--format pkg` |

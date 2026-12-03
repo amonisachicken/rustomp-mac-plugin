@@ -37,6 +37,8 @@ Windows 的同位实现是 [rustomp-win-plugin](https://github.com/amonisachicke
 | **VST3 `.vst3`** | 其他宿主；universal（x86_64 + arm64） |
 | **CLAP `.clap`** | 原生 CLAP 宿主；universal |
 | **DMG 安装包** | `<Name> Installer.dmg`：三种插件 + 双击安装脚本 + 说明（用户级，免管理员） |
+| **`.pkg` 安装包** | `<slug>-<ver>-macOS-universal.pkg`：双击走系统安装器，装到**系统级** `/Library/Audio/Plug-Ins`（要管理员密码） |
+| **`.tar.xz` 分发归档** | `<slug>-<ver>-macOS-universal.tar.xz`（+ `.sha256`）：三种插件 + `install.sh` + `README.txt`（默认用户级，可 `--system`） |
 | **`ARTIFACT:` 行** | 契约 B 的唯一输出：框架/CI 只认这一行，不需要知道 macOS 的任何细节 |
 
 它解决的是**"改完 DSP 到能在 Logic 里听到"之间那段脏活**：universal 构建、mono/stereo
@@ -57,10 +59,11 @@ Windows 的同位实现是 [rustomp-win-plugin](https://github.com/amonisachicke
 | 自检 | ✅ `au_smoke`（进程内，绕开注册表）+ `auval`（`build-au.sh`）+ `clap-probe` |
 | 签名 | ✅ **ad-hoc**（`codesign -s -`）；Developer ID / 公证 ❌ |
 | **DMG 安装包** | ✅ `--format dmg`（用户级：拖拽或双击 `安装.command`） |
-| pkg 安装包 | ❌ 未做（DMG 已覆盖“分发给用户”的主路径） |
+| **pkg 安装包** | ✅ `--format pkg`（系统级 `/Library/Audio/Plug-Ins`，走系统安装器；可用 `MACOS_INSTALLER_IDENTITY` 签名） |
+| **tar.xz 分发归档** | ✅ `--format tarxz`（用户级 `install.sh`，带 SHA256；CI/镜像分发用） |
 | standalone | ❌ 未做（列为 v0.2） |
 | CI | ❌ 本仓没有 workflow（参考插件仓 `sparklin-drive` 的 CI 会三仓 checkout 跑打包） |
-| 已知边界 | 只有 ad-hoc 签名；dual 无一键入口；DMG 只装当前用户；Developer ID / 公证、`pkg` 未做 |
+| 已知边界 | 只有 ad-hoc 签名；dual 无一键入口；DMG/tar.xz 只装当前用户（pkg 才是全机）；Developer ID / 公证 ❌ |
 
 ---
 
@@ -82,9 +85,12 @@ pack.sh（契约 B 入口）
         ├ au_smoke              → 进程内冒烟（mono 测 1ch / stereo 测 2ch）
         └ 写 manifest           → build/artifacts-<variant>.txt（绝对路径）
 
-  ├  5 DMG（--format dmg） scripts/build-dmg.sh
-  │       读 manifest → 按 --formats 过滤 → Payload/{Components,VST3,CLAP}
-  │       + 安装.command + README.txt → hdiutil create（UDZO）→ build/dmg/<Name> Installer.dmg
+  ├  5 分发包（--format dmg|pkg|tarxz，可同时要）
+  │       三者共用 scripts/lib-payload.sh：读 manifest → 按 --formats 过滤 → 同一份 payload
+  │       dmg   → + 安装.command + README.txt → hdiutil（UDZO）→ build/dmg/<Name> Installer.dmg
+  │       pkg   → 系统级 Payload/Library/Audio/Plug-Ins/… → pkgbuild + productbuild
+  │               → build/pkg/<slug>-<ver>-macOS-universal.pkg
+  │       tarxz → + install.sh + README.txt → tar -cJf → build/tarxz/<slug>-<ver>-macOS-universal.tar.xz(+.sha256)
   │
   └  6 汇总         stdout 逐行 `ARTIFACT: <绝对路径>`；一枚都没有则非 0 退出
 ```
@@ -98,6 +104,8 @@ pack.sh（契约 B 入口）
 | 验证 | `au_smoke`（自写 C）+ `auval` + `clap-probe` | 前两者分别解决"注册表坏了"和"系统校验" |
 | 并行度 | `RUSTOMP_BUILD_JOBS`（默认 4） | 不把整机压满（M-009） |
 | DMG | `hdiutil`（系统自带，UDZO/HFS+）+ `安装.command` | 不引第三方打包器；安装范围固定用户级（M-011） |
+| pkg | `pkgbuild` + `productbuild`（系统自带） | 系统级安装器是插件分发的通用路径；`--install-location` 必须是绝对路径，所以只能装 `/Library`（M-013） |
+| tar.xz | `tar -cJf` + `shasum`（系统自带） | CI/镜像分发：体积最小（比 pkg 小 ~3×）、可校验、解包即用（M-013） |
 
 ### 目录
 
@@ -107,7 +115,10 @@ scripts/
   doctor.sh              环境体检（缺什么给"怎么装"）
   build-variant.sh       单变体：universal 构建 → 改名/plist → clap-wrapper → 签名 → 安装 → au_smoke
   build-au.sh            dual（mono+stereo 同体）变体的过渡构建（含 auval）
+  lib-payload.sh         三种分发包共用的 payload 收集（保证内容逐字节一致）
   build-dmg.sh           把已构建产物打成 DMG（Payload + 安装.command + README）
+  build-pkg.sh           打成系统级 .pkg（pkgbuild + productbuild，可选 productsign）
+  build-tarxz.sh         打成 .tar.xz 分发归档（install.sh + README + .sha256）
   check-au.sh            只做 AU 自检（已安装的 .component + Logic 缓存）
   gen-bundler-toml.sh    从 rustomp.toml 生成 <plugin>/bundler.toml
   fetch-third-party.sh   按固定版本拉第三方源码并应用 patches/（版本见 deps.lock）
@@ -132,11 +143,13 @@ docs/                    决策 / 架构 / Logic 兼容 / 依赖 / 排障 / 开�
 
 | 类别 | 内容 |
 |---|---|
-| **格式** | AUv2（`.component`）、VST3（`.vst3`）、CLAP（`.clap`）、**DMG 安装包** |
+| **格式** | AUv2（`.component`）、VST3（`.vst3`）、CLAP（`.clap`）、**DMG / pkg 安装包**、**`.tar.xz` 分发归档** |
 | **架构** | universal：`x86_64` + `arm64` 同体；最低系统版本默认 11.0（`MACOS_DEPLOYMENT_TARGET`） |
 | **变体** | mono / stereo，各自是**独立 AU 身份**（新 subtype + bundle id 后缀）；可一次出两个 |
 | **安装** | 用户级 `~/Library/Audio/Plug-Ins/{Components,VST3,CLAP}`；`--no-install` 只产出 |
 | **DMG** | `--format dmg` → `<Name> Installer.dmg`：`Payload/{Components,VST3,CLAP}` + `安装.command` + `README.txt`；安装范围是**当前用户**（系统级 `/Library/...` 需手动） |
+| **pkg** | `--format pkg` → `<slug>-<ver>-macOS-universal.pkg`：系统安装器，装到 `/Library/Audio/Plug-Ins/{Components,VST3,CLAP}`（要管理员密码）；`MACOS_INSTALLER_IDENTITY` 可走 `productsign` |
+| **tar.xz** | `--format tarxz` → `<slug>-<ver>-macOS-universal.tar.xz` + `.sha256`：`Components/VST3/CLAP` + `install.sh`（默认用户级，`--system` 走全机）+ `README.txt`；体积约为 pkg 的 1/3 |
 | **自检** | `au_smoke` 进程内开/初始化/渲染（校验声道数与 RMS）；`auval`（`build-au.sh`）；`clap-probe` 查端口 |
 | **通用性** | 只依赖 `rustomp.toml`（契约 A）；插件可以是更大 workspace 的成员（bundle 落插件根） |
 | **可诊断** | `doctor.sh` 逐项说"缺什么、怎么装"；cmake 日志落在 `build/au-<variant>/` |
@@ -146,8 +159,9 @@ docs/                    决策 / 架构 / Logic 兼容 / 依赖 / 排障 / 开�
 | 项 | 状态 |
 |---|---|
 | Developer ID 签名 / 公证 | 未做：对外分发才需要证书与 notarytool（本地是 ad-hoc） |
-| `pkg` 安装包 | 未做：DMG 已能用（用户级）；pkg 的价值主要是系统级安装与统一卸载 |
+| pkg 的 Developer ID 签名 / 公证 | 未做：`productsign` 的入口有了（`MACOS_INSTALLER_IDENTITY`），但没有证书 |
 | DMG 的签名/公证 | 未做：DMG 本身没有 Developer ID 签名；里面是 ad-hoc 签名的插件 |
+| pkg 卸载器 | 未做：pkg 没有 uninstaller（macOS 的惯例是用 `pkgutil --files` 反查后手动删） |
 | standalone | 未做：需要音频设备选择/设置持久化，列为 v0.2 |
 | dual（mono+stereo 同体）一键打包 | 只有 `scripts/build-au.sh` 这条过渡入口；`pack.sh` 只分派 mono/stereo |
 | CI | 本仓没有 workflow；参考插件仓 `sparklin-drive` 的 CI 会三仓 checkout 跑打包端 |
@@ -193,6 +207,8 @@ docs/                    决策 / 架构 / Logic 兼容 / 依赖 / 排障 / 开�
 ./pack.sh ../my-effect                             # mono + stereo，AU/VST3/CLAP，并安装
 ./pack.sh ../my-effect --variant stereo --format au --no-install
 ./pack.sh ../my-effect --format dmg --no-install    # 额外产出 <Name> Installer.dmg（不装到本机）
+./pack.sh ../my-effect --format pkg --no-install    # 额外产出 <slug>-<ver>-macOS-universal.pkg（系统级安装器）
+./pack.sh ../my-effect --format tarxz --no-install  # 额外产出 .tar.xz + .sha256（CI/镜像分发）
 ```
 
 成功时 stdout **只有** `ARTIFACT:` 行（契约 B）：
@@ -207,14 +223,15 @@ ARTIFACT: /Users/me/develop/rustomp-mac-plugin/build/dmg/Sparklin Drive Installe
 ### 参数与环境变量
 
 ```text
-pack.sh <plugin_dir> [--variant mono|stereo]... [--format au|vst3|clap|dmg]... [--no-install]
+pack.sh <plugin_dir> [--variant mono|stereo]... [--format au|vst3|clap|dmg|pkg|tarxz]... [--no-install]
 
 默认：variant = mono + stereo，format = au + vst3 + clap，安装到 ~/Library/Audio/Plug-Ins/。
 
-> `--format` 控制两件事：哪些路径进 **`ARTIFACT:` 列表**，以及 **DMG 里放哪些格式**。
+> `--format` 控制两件事：哪些路径进 **`ARTIFACT:` 列表**，以及 **分发包（dmg/pkg/tarxz）里放哪些格式**。
 > 每个变体仍会把 AU/VST3/CLAP 全部构建（AU 内嵌 `.clap`，VST3/CLAP 由同一次
-> `bundle-universal` 产出）；写 `--format dmg` 会在所有变体构建完后额外生成
-> `<Name> Installer.dmg`（payload = 同时请求的 au/vst3/clap；只写 dmg 则三种全放）。
+> `bundle-universal` 产出）；写 `--format dmg|pkg|tarxz` 会在所有变体构建完后额外生成
+> 对应分发包（payload = 同时请求的 au/vst3/clap；只写分发包则三种全放）。
+> 三种分发包吃同一份 payload（`scripts/lib-payload.sh`），所以内容逐字节一致。
 > 安装到本机用户目录仍默认进行，`--no-install` 关闭它（不影响 DMG）。
 ```
 
@@ -257,6 +274,14 @@ hdiutil imageinfo "<...>/build/dmg/<Name> Installer.dmg"
 
 **版本约束**：插件 `rustomp.toml` 的 `[requires] packer` 在启动时校验一次（只支持下界，如
 `>=0.1`），不满足就明确报错；版本号取自 `git describe --tags`，浅克隆没有 tag 时退回硬编码。
+
+**三种分发包的取舍**（同一份 payload，不同壳）：
+
+| 格式 | 谁用 | 装到哪 | 需要管理员 | 体积（Tube Boost 实测） |
+|---|---|---|---|---|
+| `.pkg` | 对外分发、要"双击装全机" | `/Library/Audio/Plug-Ins`（系统级） | ✅ | 30 MB |
+| `.dmg` | 给用户一个能拖拽的镜像 | `~/Library/Audio/Plug-Ins`（用户级） | ❌ | 由 hdiutil 压缩（UDZO） |
+| `.tar.xz` | CI 产物、镜像站、`install.sh` | 默认用户级，`--system` 可全机 | 可选 | **10 MB**（+ `.sha256`） |
 
 **五个从平台事实来的约定**：
 

@@ -16,6 +16,7 @@
 | M-009 | cmake 并行度默认 **4**，可用 `RUSTOMP_BUILD_JOBS` 覆盖 | `-j20` 在 10 核机器上是无谓的整机压力（本机有过内核恐慌史） |
 | M-010 | 不做 **standalone / AAX**；Windows/Linux 不在本仓 | standalone 是独立的一件事；AAX 与 GPL-3 冲突；平台分仓 |
 | M-011 | DMG 是**用户级**安装（`Payload` + `安装.command`），不做系统级 `/Library` | 免管理员、与 `--no-install` 语义一致；系统级留给 pkg |
+| M-013 | **pkg = 系统级**（`pkgbuild --install-location /`）、**tar.xz = 用户级分发归档**；三者共用 `lib-payload.sh` | `--install-location` 只能绝对路径；归档给 CI/镜像，体积比 pkg 小 ~3× |
 
 ---
 
@@ -163,3 +164,34 @@ README.txt                          安装路径 / Logic 缓存清法 / 已知�
 
 **后果**：分发路径简单、不会卡在提权对话框；代价是“装给全机所有用户”要用户手动复制。
 DMG 与插件都**没有** Developer ID 签名/公证（M-006），首次打开可能要在系统设置里放行。
+
+---
+
+## M-013 pkg 走系统级、tar.xz 走用户级（三种分发包分工）
+
+**背景**：用户要"能双击装"的官方安装包（`.pkg`）和给 CI / 镜像站用的压缩归档（`.tar.xz`）。
+DMG 已经有了（M-011，用户级），再补两种，问题变成三者怎么分工、怎么保证内容一致。
+
+**决定**：
+
+| 格式 | 入口 | 安装点 | 为什么 |
+|---|---|---|---|
+| `.pkg` | `scripts/build-pkg.sh`（`pkgbuild` + `productbuild`） | **系统级** `/Library/Audio/Plug-Ins` | `pkgbuild --install-location` 只接受**绝对路径**，写不进 `$HOME`。商业插件安装包都是这个路子；要管理员密码是它的语义 |
+| `.dmg` | `scripts/build-dmg.sh`（`hdiutil`） | 用户级 `~/Library/Audio/Plug-Ins` | 免管理员（M-011） |
+| `.tar.xz` | `scripts/build-tarxz.sh`（`tar -cJf` + `shasum`） | 默认用户级，`install.sh --system` 可全机 | 体积最小（实测 10 MB vs pkg 30 MB）、可 SHA256 校验、解包即用，适合 CI artifact / 镜像站 |
+
+三者**共用** `scripts/lib-payload.sh` 收集 payload（读 `build/artifacts-<variant>.txt`，
+按 `--formats` 过滤）—— 这条是要点：历史上 DMG 的 payload 规则是脚本里自己写的一份，
+再多两种包就会出现"三个包内容不一样"。
+
+文件名统一成 `<slug>-<version>-macOS-universal.<ext>`（slug = 插件名去空格，
+version 从插件 `Cargo.toml` 的 `[workspace.package] version` 读），
+参照 `tube-heater` 的发布命名；DMG 保留原来的 `<Name> Installer.dmg` 不动
+（改了会打断已有的分发脚本）。
+
+**签名**：pkg 支持 `MACOS_INSTALLER_IDENTITY` → `productsign`；没有证书时产出未签名包并在
+README 里写明（与 M-006 的 ad-hoc 现状一致）。**不做** pkg 卸载器（macOS 惯例是
+`pkgutil --files` 反查后手动删）。
+
+**后果**：三条分发路线各就各位；代价是本仓多两个脚本 + 一个公共库，且
+`doctor.sh` 要按请求的格式分别检查 `pkgbuild/productbuild/pkgutil` 与 `tar/xz/shasum`。

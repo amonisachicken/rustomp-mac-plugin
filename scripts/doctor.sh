@@ -41,9 +41,24 @@ command -v python3 >/dev/null 2>&1 && ok "python3 $(python3 -V | awk '{print $2}
 
 command -v plutil >/dev/null 2>&1 && ok "plutil" || bad "没有 plutil（系统自带，异常）"
 
-# DMG 只需要 hdiutil（系统自带）；只在请求 dmg 时检查，避免与其它格式的体检耦合
+# 分发包各自只需要系统自带工具；**只在请求对应格式时检查**，避免与其它格式的体检耦合
 case " ${RUSTOMP_FORMATS:-} " in
-    *" dmg "*) command -v hdiutil >/dev/null 2>&1 && ok "hdiutil" || bad "没有 hdiutil（系统自带，异常；DMG 需要它）" ;;
+    *" dmg "*)   command -v hdiutil >/dev/null 2>&1 && ok "hdiutil" || bad "没有 hdiutil（系统自带，异常；DMG 需要它）" ;;
+esac
+case " ${RUSTOMP_FORMATS:-} " in
+    *" pkg "*)
+        for t in pkgbuild productbuild pkgutil; do
+            command -v "$t" >/dev/null 2>&1 && ok "$t" || bad "没有 $t（macOS 系统自带；pkg 需要它）"
+        done
+        ;;
+esac
+case " ${RUSTOMP_FORMATS:-} " in
+    *" tarxz "*)
+        for t in tar xz shasum; do
+            command -v "$t" >/dev/null 2>&1 && ok "$t" || bad "没有 $t（macOS 系统自带；tar.xz 需要它）"
+        done
+        tar --help 2>&1 | grep -q -- "-J" || bad "这个 tar 不支持 -J（xz）"
+        ;;
 esac
 
 # cargo-nih-plug：打包靠它（`cargo nih-plug bundle-universal`）。

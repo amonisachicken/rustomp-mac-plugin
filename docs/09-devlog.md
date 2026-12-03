@@ -197,3 +197,43 @@ README.txt                          安装路径、Logic 缓存清法、ad-hoc �
 - `doctor.sh` 打印将要使用的 `cargo` / `rustc` / `sysroot`；
   `build-variant.sh` 在构建前 fail fast 并给出修法（不再等 cargo 报 `E0463`）。
 - `pack.sh` 的版本回退常量同步到 0.1.8。
+
+## E8 pkg 安装包 + tar.xz 分发归档（2026-12-03）
+
+**背景**：之前只有 DMG（用户级）。要两条新通道：官方安装包 `.pkg`（走系统安装器、装全机）
+和给 CI/镜像站的 `.tar.xz`（体积小、可 SHA256 校验）。参照 `tube-heater` 的发布命名
+`<Slug>-<version>-macOS-universal.tar.xz`。
+
+**实现**（全部用 macOS 自带工具，不引第三方打包器）：
+
+| 文件 | 作用 |
+|---|---|
+| `scripts/lib-payload.sh` | 三种分发包共用的 payload 收集（`payload_collect`），+ `plugin_version` / `plugin_slug` / `release_basename` |
+| `scripts/build-pkg.sh` | `pkgbuild`（root = `Library/Audio/Plug-Ins/...`，`--install-location /`）→ `productbuild --distribution` → 可选 `productsign` |
+| `scripts/build-tarxz.sh` | `tar -cJf`（`COPYFILE_DISABLE=1`、`--no-xattrs`）+ `shasum -a 256` |
+| `pack.sh` | `--format pkg|tarxz` 接入；三者共用同一份 payload 规则（只放显式请求的格式，只写分发包则三种全放） |
+| `doctor.sh` | 按请求格式分别检查 `pkgbuild/productbuild/pkgutil`、`tar/xz/shasum`、`tar -J` 支持 |
+
+**踩到的三个坑**（都已变成代码里的断言/注释）：
+
+1. **`productbuild --distribution` 的 XML 形状必须照 `--synthesize` 的输出**：
+   默认 `<choice id="default"/>` 要**留空**，另起一个 `visible="false"` 的 choice 装 `pkg-ref`。
+   我把 `pkg-ref` 塞进 default 里 → productbuild 退出码 0、**静默产出 2 KB 的空壳 pkg**。
+   现在脚本会 `pkgutil --expand-full` 解一层，逐条比对"期望的相对路径存在"。
+2. **XML 注释里不能有 `--`**（我写了 `productbuild --synthesize`，productbuild 直接报
+   `Line 11: Comment must not contain '--'`）。而且 `cat <<EOF` 里出现反引号会被**命令替换**，
+   注释里写 `` `xxx` `` 会真的去执行 xxx。
+3. **不能按 `-name "*.clap"` 数 bundle**：AUv2 的 `.component` 里嵌着一个 `.clap`
+   （clap-wrapper 的设计），6 个 bundle 会数成 8 个。改成逐条比对相对路径。
+
+**验证**（用 `sparklin-tube-boost`，mono+stereo × AU/VST3/CLAP）：
+
+| 项 | 结果 |
+|---|---|
+| pkg | 30 MB，`pkgutil --payload-files` 完整；`--expand-full` 后 6 个 bundle 落在 `Payload/Library/Audio/Plug-Ins/`；`pkgutil --check-signature` = `no signature`（预期，无证书） |
+| tar.xz | **10 MB**，内含 `Components/VST3/CLAP` + `install.sh` + `README.txt`，`.sha256` 一并产出；`tar -xJf` 后 `install.sh --dry-run` 输出正确；归档里 **0 个 `._` AppleDouble** |
+| 解包后自检 | `codesign --verify --deep --strict` 通过；`lipo -info` = universal（x86_64 + arm64）；`au_smoke` 渲染正常（mono 1/1 声道） |
+| payload 过滤 | `--formats au` 的 tar.xz 里只有 1 个 `.component`（没有 vst3/clap） |
+
+**边界**：pkg 没有 Developer ID 签名/公证（`MACOS_INSTALLER_IDENTITY` 有就签，本机没有证书）；
+pkg 不带卸载器；DMG 保持原来的 `<Name> Installer.dmg` 命名不变（避免打断已有分发脚本）。

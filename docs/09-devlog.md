@@ -237,3 +237,12 @@ README.txt                          安装路径、Logic 缓存清法、ad-hoc �
 
 **边界**：pkg 没有 Developer ID 签名/公证（`MACOS_INSTALLER_IDENTITY` 有就签，本机没有证书）；
 pkg 不带卸载器；DMG 保持原来的 `<Name> Installer.dmg` 命名不变（避免打断已有分发脚本）。
+
+## 发布 v0.1.9（2026-12-03）
+
+- `--format pkg`（`pkgbuild` + `productbuild`，系统级 `/Library/Audio/Plug-Ins`，
+  支持 `MACOS_INSTALLER_IDENTITY` 走 `productsign`）；
+- `--format tarxz`（`.tar.xz` + `.sha256`，含 `install.sh` / `README.txt`）；
+- 三种分发包共用 `scripts/lib-payload.sh` 的 payload 收集（M-013）；
+- `doctor.sh` 按请求格式分别体检（`pkgbuild`/`productbuild`/`pkgutil`、`tar`/`xz`/`shasum`/`-J`）；
+- `pack.sh` 的版本回退常量同步到 0.1.9。
